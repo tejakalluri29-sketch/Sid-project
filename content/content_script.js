@@ -228,6 +228,207 @@
     }
   };
 
+  /* ═══════════════════════════════════════════
+     MULTI-QUESTION EXTRACTION
+     ═══════════════════════════════════════════ */
+
+  /** Find the lowest common ancestor of a set of elements. */
+  function findCommonAncestor(elements) {
+    if (!elements.length) return document.body;
+    let ancestor = elements[0].parentElement;
+    while (ancestor && ancestor !== document.body) {
+      if (elements.every(el => ancestor.contains(el))) return ancestor;
+      ancestor = ancestor.parentElement;
+    }
+    return document.body;
+  }
+
+  /** Detect question containers on the page (returns array of DOM nodes). */
+  function findQuestionContainers() {
+    let containers;
+
+    // Strategy 1: <fieldset> with form controls
+    containers = [...document.querySelectorAll('fieldset')]
+      .filter(fs => fs.querySelector('input[type="radio"], input[type="checkbox"], [role="radio"]'));
+    if (containers.length > 1) return dedup(containers);
+
+    // Strategy 2: role="radiogroup" / role="group"
+    containers = [...document.querySelectorAll('[role="radiogroup"], [role="group"]')]
+      .filter(g => g.querySelector('input[type="radio"], input[type="checkbox"], [role="radio"]'));
+    if (containers.length > 1) return dedup(containers);
+
+    // Strategy 3: class-based question containers
+    const classSels = [
+      '[class*="question" i]', '[data-testid*="question" i]',
+      '[class*="problem" i]',  '[class*="quiz-item" i]'
+    ];
+    for (const sel of classSels) {
+      try {
+        containers = [...document.querySelectorAll(sel)]
+          .filter(el => el.querySelector('input[type="radio"], input[type="checkbox"], [role="radio"], [role="option"], button'));
+        if (containers.length > 1) return dedup(containers);
+      } catch (_) {}
+    }
+
+    // Strategy 4: group radios by shared name attribute → common ancestor
+    const nameGroups = {};
+    document.querySelectorAll('input[type="radio"]').forEach(r => {
+      if (!r.name) return;
+      (nameGroups[r.name] = nameGroups[r.name] || []).push(r);
+    });
+    const groupNames = Object.keys(nameGroups);
+    if (groupNames.length > 1) {
+      containers = groupNames.map(n => findCommonAncestor(nameGroups[n]));
+      return dedup(containers);
+    }
+
+    // Strategy 5: <li> items with form controls
+    containers = [...document.querySelectorAll('ol > li, ul > li')]
+      .filter(li => li.querySelector('input[type="radio"], input[type="checkbox"]'));
+    if (containers.length > 1) return dedup(containers);
+
+    return []; // single-question page or unrecognised layout
+  }
+
+  /** Remove containers that are ancestors of other containers in the list. */
+  function dedup(containers) {
+    return containers.filter((c, i) =>
+      !containers.some((other, j) => i !== j && c.contains(other) && c !== other)
+    );
+  }
+
+  /** Extract question text scoped to a container. */
+  function findQuestionTextInScope(scope) {
+    const candidates = [];
+
+    // class/id heuristics inside scope
+    const qSels = [
+      '[class*="question" i]', '[class*="prompt" i]', '[class*="stem" i]',
+      '[id*="question" i]', '[id*="prompt" i]', '[role="heading"]'
+    ];
+    for (const sel of qSels) {
+      try {
+        scope.querySelectorAll(sel).forEach(el => {
+          const t = el.innerText?.trim();
+          if (t && t.length > 10 && t.length < 2000)
+            candidates.push({ text: t, score: 10 });
+        });
+      } catch (_) {}
+    }
+
+    // <legend> or aria-label on the scope itself
+    if (scope.tagName === 'FIELDSET') {
+      const lg = scope.querySelector('legend');
+      if (lg) candidates.push({ text: lg.innerText?.trim(), score: 11 });
+    }
+    const ariaLabel = scope.getAttribute('aria-label');
+    if (ariaLabel) candidates.push({ text: ariaLabel, score: 11 });
+    const labelledBy = scope.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const ref = document.getElementById(labelledBy);
+      if (ref) candidates.push({ text: ref.innerText?.trim(), score: 11 });
+    }
+
+    // headings inside scope
+    scope.querySelectorAll('h1,h2,h3,h4,h5,h6,p,legend,label').forEach(h => {
+      const t = h.innerText?.trim();
+      if (t && t.length > 10) candidates.push({ text: t, score: 8 });
+    });
+
+    // paragraphs ending with "?"
+    scope.querySelectorAll('p, span').forEach(p => {
+      const t = p.innerText?.trim();
+      if (t && t.length > 20 && t.endsWith('?'))
+        candidates.push({ text: t, score: 9 });
+    });
+
+    candidates.sort((a, b) => b.score - a.score);
+    if (!candidates.length) return null;
+    let best = candidates[0].text;
+    if (best && best.length > MAX_TEXT) best = best.substring(0, MAX_TEXT) + '…';
+    return best;
+  }
+
+  /** Extract choices scoped to a container. */
+  function findChoicesInScope(scope) {
+    const seen = new Set();
+    const out  = [];
+    let   idx  = 0;
+    const add  = (text, el) => {
+      text = text?.trim();
+      if (!text || seen.has(text)) return;
+      seen.add(text);
+      out.push({ id: `choice_${idx++}`, text: text.substring(0, MAX_TEXT), selector_hint: hint(el) });
+    };
+
+    // radios
+    scope.querySelectorAll('input[type="radio"]').forEach(r => add(labelOf(r), r));
+    // checkboxes
+    if (!out.length)
+      scope.querySelectorAll('input[type="checkbox"]').forEach(cb => add(labelOf(cb), cb));
+    // ARIA roles
+    if (!out.length)
+      scope.querySelectorAll('[role="radio"], [role="option"], [role="menuitemradio"]').forEach(el => add(el.innerText, el));
+    // buttons / list items
+    if (!out.length) {
+      scope.querySelectorAll('li > button, ul > li, ol > li, button').forEach(el => {
+        const t = el.innerText?.trim();
+        if (t && t.length > 0 && t.length < 500) add(t, el);
+      });
+    }
+    // class heuristics
+    if (!out.length) {
+      for (const sel of ['[class*="choice" i]','[class*="option" i]','[class*="answer" i]']) {
+        try {
+          scope.querySelectorAll(sel).forEach(el => {
+            if (el.querySelectorAll('[class*="choice" i],[class*="option" i]').length > 1) return;
+            const t = el.innerText?.trim();
+            if (t && t.length > 0 && t.length < 500) add(t, el);
+          });
+        } catch (_) {}
+      }
+    }
+    return out;
+  }
+
+  /** Extract all questions on the page; returns { questions[], totalCount }. */
+  function extractAll() {
+    const containers = findQuestionContainers();
+
+    // fallback to single-question extraction
+    if (containers.length <= 1) {
+      return { questions: [Extractor.extract()], totalCount: 1 };
+    }
+
+    const lang = document.documentElement.lang
+                 || document.querySelector('meta[http-equiv="content-language"]')?.content
+                 || 'en';
+    const domSummary = Extractor._domSummary();
+    const questions  = [];
+
+    for (let i = 0; i < containers.length; i++) {
+      const c = containers[i];
+      const qText   = findQuestionTextInScope(c);
+      const choices = findChoicesInScope(c);
+      if (!qText && choices.length === 0) continue; // skip empties
+
+      questions.push({
+        index:             i,
+        url:               location.href,
+        title:             document.title,
+        question_text:     qText || '(Could not detect question text)',
+        choices,
+        page_text_snippet: (c.innerText || '').substring(0, MAX_SNIP),
+        dom_summary:       domSummary,
+        screenshot:        null,
+        detected_language: lang,
+        timestamp:         new Date().toISOString()
+      });
+    }
+
+    return { questions, totalCount: questions.length };
+  }
+
   /* ── helpers shared by Extractor ── */
 
   function labelOf(input) {
@@ -375,6 +576,9 @@
           break;
         case 'extract':
           sendResponse({ success: true, payload: Extractor.extract() });
+          break;
+        case 'extractAll':
+          sendResponse({ success: true, ...extractAll() });
           break;
         case 'highlight':
           sendResponse({ success: Interaction.highlight(msg.selectorHint, msg.choiceText) });

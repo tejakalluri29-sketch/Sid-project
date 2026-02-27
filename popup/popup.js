@@ -1,5 +1,5 @@
 /* ──────────────────────────────────────────────
-   popup.js – Popup controller
+   popup.js – Popup controller (single + multi-question)
    ────────────────────────────────────────────── */
 'use strict';
 
@@ -18,11 +18,21 @@ const $togAutoclick  = document.getElementById('tog-autoclick');
 const $togAutosubmit = document.getElementById('tog-autosubmit');
 const $debugPayload  = document.getElementById('debug-payload');
 const $debugLogs     = document.getElementById('debug-logs');
+const $progress      = document.getElementById('progress-bar');
+const $progressFill  = document.getElementById('progress-fill');
+const $progressText  = document.getElementById('progress-text');
+const $btnCancel     = document.getElementById('btn-cancel');
 
 /* ── state ── */
-let currentPayload = null;
-let currentResult  = null;
+let currentPayload = null;   // single-question payload
+let currentResult  = null;   // single-question result
 let activeTabId    = null;
+
+// multi-question state
+let allQuestions = [];
+let allResults  = [];
+let isMultiMode = false;
+let isCancelled = false;
 
 /* ── helpers ── */
 
@@ -30,6 +40,8 @@ function status(msg, isError) {
   $status.textContent = msg;
   $status.className   = 'status' + (isError ? ' error' : '');
 }
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -46,6 +58,12 @@ async function sendToBackground(message) {
 
 function domainOf(url) {
   try { return new URL(url).hostname; } catch { return ''; }
+}
+
+function updateProgress(current, total) {
+  const pct = total > 0 ? Math.round((current / total) * 100) : 0;
+  $progressFill.style.width = `${pct}%`;
+  $progressText.textContent = `${current}/${total}`;
 }
 
 /* ── init ── */
@@ -75,9 +93,7 @@ function domainOf(url) {
         return;
       }
     } catch (e) {
-      // Content script might not be injected yet – inject it
       await injectContentScript(activeTabId);
-      // Re-check
       try {
         const safety = await sendToContent(activeTabId, { action: 'checkSafety' });
         if (safety && !safety.safe) {
@@ -143,26 +159,45 @@ $togScreenshot.addEventListener('change', async () => {
 });
 
 /* ═══════════════════════════════════════════
-   EXTRACT
+   EXTRACT  (uses extractAll – detects multi vs single)
    ═══════════════════════════════════════════ */
 $extract.addEventListener('click', async () => {
   status('Extracting…');
   $answer.disabled = true;
   $resultCard.classList.add('hidden');
+  $progress.classList.add('hidden');
   currentPayload = null;
+  allQuestions = [];
+  allResults  = [];
+  isCancelled = false;
 
   try {
-    const res = await sendToContent(activeTabId, { action: 'extract' });
+    const res = await sendToContent(activeTabId, { action: 'extractAll' });
     if (res.error) throw new Error(res.error);
 
-    currentPayload = res.payload;
-    $debugPayload.textContent = JSON.stringify(currentPayload, null, 2);
+    if (!res.totalCount || res.totalCount <= 1) {
+      // ── single-question mode ──
+      isMultiMode = false;
+      currentPayload = res.questions[0];
+      $answer.textContent = 'Answer with AI';
+      $debugPayload.textContent = JSON.stringify(currentPayload, null, 2);
 
-    const nChoices = currentPayload.choices.length;
-    if (nChoices === 0) {
-      status('Extracted question but found 0 choices. Try a different page or check Debug.', true);
+      const nChoices = currentPayload.choices.length;
+      if (nChoices === 0) {
+        status('Extracted question but found 0 choices. Try a different page or check Debug.', true);
+      } else {
+        status(`Extracted: "${currentPayload.question_text.substring(0, 80)}…" with ${nChoices} choices.`);
+        $answer.disabled = false;
+      }
     } else {
-      status(`Extracted: "${currentPayload.question_text.substring(0, 80)}…" with ${nChoices} choices.`);
+      // ── multi-question mode ──
+      isMultiMode = true;
+      allQuestions = res.questions;
+      $answer.textContent = `Answer All (${res.totalCount})`;
+      $debugPayload.textContent = JSON.stringify(allQuestions, null, 2);
+
+      const totalChoices = allQuestions.reduce((s, q) => s + q.choices.length, 0);
+      status(`Found ${res.totalCount} questions (${totalChoices} total choices). Click "Answer All" to begin.`);
       $answer.disabled = false;
     }
   } catch (e) {
@@ -171,11 +206,23 @@ $extract.addEventListener('click', async () => {
 });
 
 /* ═══════════════════════════════════════════
-   ANSWER WITH AI
+   ANSWER – routes to single or multi handler
    ═══════════════════════════════════════════ */
-$answer.addEventListener('click', () => doAnswer());
-$retry.addEventListener('click', () => doAnswer());
+$answer.addEventListener('click', () => {
+  if (isMultiMode) doAnswerAll();
+  else doAnswer();
+});
+$retry.addEventListener('click', () => {
+  if (isMultiMode) doAnswerAll();
+  else doAnswer();
+});
 
+/* ── Cancel button ── */
+$btnCancel.addEventListener('click', () => { isCancelled = true; });
+
+/* ═══════════════════════════════════════════
+   SINGLE-QUESTION ANSWER  (unchanged logic)
+   ═══════════════════════════════════════════ */
 async function doAnswer() {
   if (!currentPayload) { status('Extract a question first.', true); return; }
   status('Querying AI…');
@@ -215,7 +262,7 @@ async function doAnswer() {
         });
         status('Answer selected and clicked.');
 
-        // Auto-submit if enabled (with small delay for confirmation)
+        // Auto-submit if enabled
         if ($togAutosubmit.checked) {
           status('Auto-submitting in 1s…');
           setTimeout(async () => {
@@ -237,7 +284,108 @@ async function doAnswer() {
   }
 }
 
-/* ── render result card ── */
+/* ═══════════════════════════════════════════
+   MULTI-QUESTION ANSWER  (sequential loop)
+   ═══════════════════════════════════════════ */
+async function doAnswerAll() {
+  if (!allQuestions.length) { status('Extract questions first.', true); return; }
+
+  $answer.disabled  = true;
+  $extract.disabled = true;
+  $progress.classList.remove('hidden');
+  $btnCancel.classList.remove('hidden');
+  $resultCard.classList.add('hidden');
+  isCancelled = false;
+  allResults  = [];
+
+  // Capture one screenshot to share across all questions
+  let screenshot = null;
+  if ($togScreenshot.checked) {
+    status('Capturing screenshot…');
+    try {
+      const ssRes = await sendToBackground({ action: 'captureScreenshot' });
+      if (ssRes.success) screenshot = ssRes.screenshot;
+    } catch (_) { /* proceed without screenshot */ }
+  }
+
+  for (let i = 0; i < allQuestions.length; i++) {
+    if (isCancelled) {
+      status(`Cancelled after ${i} of ${allQuestions.length} questions.`, true);
+      break;
+    }
+
+    const q = allQuestions[i];
+    updateProgress(i, allQuestions.length);
+    status(`Answering ${i + 1}/${allQuestions.length}: "${q.question_text.substring(0, 60)}…"`);
+
+    try {
+      q.screenshot = screenshot;
+
+      // Query AI (batchMode shortens rate-limit interval)
+      const res = await sendToBackground({ action: 'queryAI', payload: q, batchMode: true });
+      if (res.error) throw new Error(res.error);
+
+      allResults.push(res.result);
+
+      // Find the matching choice
+      const choice = q.choices.find(c => c.id === res.result.selected_choice_id);
+      if (choice) {
+        // Highlight briefly
+        await sendToContent(activeTabId, {
+          action: 'highlight',
+          selectorHint: choice.selector_hint,
+          choiceText: choice.text
+        });
+
+        // Always click in multi-mode (the point is to fill in all answers)
+        await sendToContent(activeTabId, {
+          action: 'clickChoice',
+          selectorHint: choice.selector_hint,
+          choiceText: choice.text
+        });
+      }
+    } catch (e) {
+      allResults.push({ error: e.message, questionIndex: i });
+      // Continue to the next question
+    }
+
+    // Short pause between questions for visual feedback
+    if (i < allQuestions.length - 1) {
+      await sleep(400);
+    }
+  }
+
+  // ── All done ──
+  updateProgress(allQuestions.length, allQuestions.length);
+  renderMultiResult();
+
+  const answered = allResults.filter(r => !r.error).length;
+  const errors   = allResults.filter(r => r.error).length;
+
+  if (!isCancelled && $togAutosubmit.checked) {
+    // Submit after all questions are answered
+    status(`All ${answered} answered. Submitting in 2s…`);
+    await sleep(2000);
+    if (!isCancelled) {
+      const subRes = await sendToContent(activeTabId, { action: 'clickSubmit' });
+      status(subRes.success
+        ? `Done: ${answered}/${allQuestions.length} answered and submitted.`
+        : `Done: ${answered} answered. Could not find submit button.`);
+    }
+  } else if (!isCancelled) {
+    status(
+      `Done: ${answered}/${allQuestions.length} answered.` +
+      (errors ? ` (${errors} errors)` : '') +
+      ' Click submit when ready.'
+    );
+  }
+
+  $answer.disabled  = false;
+  $extract.disabled = false;
+  $btnCancel.classList.add('hidden');
+}
+
+/* ── render result card (single question) ── */
 
 function renderResult(r) {
   $resultCard.classList.remove('hidden');
@@ -247,14 +395,12 @@ function renderResult(r) {
   document.getElementById('res-confidence').textContent = `${(r.confidence_0_to_1 * 100).toFixed(0)}%`;
   document.getElementById('res-rationale').textContent  = r.rationale_short || '—';
 
-  // Confidence bar
   document.getElementById('conf-fill').style.width = `${r.confidence_0_to_1 * 100}%`;
   const barColor = r.confidence_0_to_1 >= 0.7 ? '#4caf50'
                  : r.confidence_0_to_1 >= 0.4 ? '#ff9800'
                  : '#f44336';
   document.getElementById('conf-fill').style.background = barColor;
 
-  // Choices list
   const $list = document.getElementById('res-choices');
   $list.innerHTML = '';
   for (const c of currentPayload.choices) {
@@ -264,7 +410,6 @@ function renderResult(r) {
     $list.appendChild(li);
   }
 
-  // Follow-up
   const $fw = document.getElementById('res-followup-wrap');
   if (r.needs_more_context) {
     $fw.classList.remove('hidden');
@@ -274,14 +419,51 @@ function renderResult(r) {
   }
 }
 
+/* ── render result card (multi-question summary) ── */
+
+function renderMultiResult() {
+  $resultCard.classList.remove('hidden');
+  document.getElementById('res-followup-wrap').classList.add('hidden');
+
+  document.getElementById('res-question').textContent = `${allQuestions.length} questions processed`;
+
+  const $list = document.getElementById('res-choices');
+  $list.innerHTML = '';
+  let totalConf = 0, confCount = 0;
+
+  for (let i = 0; i < allQuestions.length; i++) {
+    const q = allQuestions[i];
+    const r = allResults[i];
+    const li = document.createElement('li');
+
+    if (r && !r.error) {
+      const pct = (r.confidence_0_to_1 * 100).toFixed(0);
+      li.textContent = `Q${i + 1}: ${q.question_text.substring(0, 50)}… → ${r.selected_choice_text} (${pct}%)`;
+      totalConf += r.confidence_0_to_1;
+      confCount++;
+    } else {
+      li.textContent = `Q${i + 1}: ${q.question_text.substring(0, 50)}… → ERROR`;
+      li.style.color = '#d32f2f';
+    }
+    $list.appendChild(li);
+  }
+
+  const avgConf = confCount > 0 ? totalConf / confCount : 0;
+  document.getElementById('res-selected').textContent   = `${confCount}/${allQuestions.length} answered`;
+  document.getElementById('res-confidence').textContent = `${(avgConf * 100).toFixed(0)}% avg`;
+  document.getElementById('conf-fill').style.width      = `${avgConf * 100}%`;
+  document.getElementById('conf-fill').style.background = avgConf >= 0.7 ? '#4caf50' : avgConf >= 0.4 ? '#ff9800' : '#f44336';
+  document.getElementById('res-rationale').textContent  = 'See per-question results above.';
+}
+
 /* ═══════════════════════════════════════════
    DEBUG
    ═══════════════════════════════════════════ */
 $copyDebug.addEventListener('click', async () => {
   const logsRes = await sendToBackground({ action: 'getLogs' });
   const bundle = {
-    payload: currentPayload,
-    result: currentResult,
+    payload: isMultiMode ? allQuestions : currentPayload,
+    results: isMultiMode ? allResults  : currentResult,
     logs: logsRes?.logs || [],
     ua: navigator.userAgent,
     ts: new Date().toISOString()
@@ -291,7 +473,6 @@ $copyDebug.addEventListener('click', async () => {
   setTimeout(() => { $copyDebug.textContent = 'Copy Debug Bundle'; }, 1500);
 });
 
-// Refresh debug logs on expand
 document.getElementById('debug-section').addEventListener('toggle', async (e) => {
   if (e.target.open) {
     const logsRes = await sendToBackground({ action: 'getLogs' });

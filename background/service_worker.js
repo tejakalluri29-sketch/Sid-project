@@ -30,7 +30,8 @@ async function getSettings() {
 
 /* ── rate limiter ── */
 let lastReqTime = 0;
-const MIN_INTERVAL_MS = 2000;
+const MIN_INTERVAL_MS       = 2000;  // default gap between single requests
+const BATCH_INTERVAL_MS     = 500;   // shorter gap for sequential batch queries
 
 /* ── in-memory log buffer ── */
 const logs = [];
@@ -47,7 +48,7 @@ function log(level, message, data) {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   switch (msg.action) {
     case 'queryAI':
-      handleQuery(msg.payload)
+      handleQuery(msg.payload, msg.batchMode || false)
         .then(r  => sendResponse(r))
         .catch(e => sendResponse({ error: e.message }));
       return true;  // async
@@ -70,12 +71,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 /* ═══════════════════════════════════════════
    AI QUERY
    ═══════════════════════════════════════════ */
-async function handleQuery(payload) {
+async function handleQuery(payload, batchMode = false) {
+  const interval = batchMode ? BATCH_INTERVAL_MS : MIN_INTERVAL_MS;
   const now = Date.now();
-  if (now - lastReqTime < MIN_INTERVAL_MS) {
-    throw new Error('Rate-limited – wait a moment before retrying.');
+  const elapsed = now - lastReqTime;
+  if (elapsed < interval) {
+    // Wait the remaining time instead of throwing
+    await new Promise(r => setTimeout(r, interval - elapsed));
   }
-  lastReqTime = now;
+  lastReqTime = Date.now();
 
   const settings = await getSettings();
   if (!settings.apiKey) {
