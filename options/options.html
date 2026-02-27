@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>QA Agent – Settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="container">
+    <h1>QA Agent Settings</h1>
+
+    <!-- API CONFIG -->
+    <section>
+      <h2>API Configuration</h2>
+      <label>
+        API Key
+        <input type="password" id="apiKey" placeholder="sk-…" autocomplete="off">
+      </label>
+      <label>
+        Endpoint URL
+        <input type="url" id="apiEndpoint" placeholder="https://api.openai.com/v1/chat/completions">
+      </label>
+      <label>
+        Model name
+        <input type="text" id="model" placeholder="gpt-4o">
+      </label>
+      <label>
+        Max tokens (response)
+        <input type="number" id="maxTokens" min="100" max="8000" step="100">
+      </label>
+      <label>
+        Max payload chars (page text sent to model)
+        <input type="number" id="maxPayloadChars" min="500" max="30000" step="500">
+      </label>
+    </section>
+
+    <!-- SAFETY -->
+    <section>
+      <h2>Safety &amp; Compliance</h2>
+      <label class="toggle">
+        <input type="checkbox" id="safetyMode">
+        Refuse on proctored / suspicious pages (recommended)
+      </label>
+      <p class="hint">When enabled, the extension detects proctoring keywords, webcam prompts, and lockdown indicators and refuses to operate.</p>
+    </section>
+
+    <!-- BEHAVIOUR -->
+    <section>
+      <h2>Behaviour Defaults</h2>
+      <label class="toggle">
+        <input type="checkbox" id="autoClick">
+        Auto-click the recommended answer
+      </label>
+      <label class="toggle">
+        <input type="checkbox" id="autoSubmit">
+        Auto-submit after clicking (use with caution)
+      </label>
+    </section>
+
+    <!-- PER-DOMAIN SCREENSHOT -->
+    <section>
+      <h2>Screenshot Permissions</h2>
+      <p class="hint">Screenshots are <strong>off by default</strong>. Enable per-domain from the popup toggle or add domains below.</p>
+      <div id="domain-list"></div>
+      <div class="inline">
+        <input type="text" id="new-domain" placeholder="example.com">
+        <button id="btn-add-domain">Add</button>
+      </div>
+    </section>
+
+    <!-- SAVE -->
+    <div class="actions">
+      <button id="btn-save" class="primary">Save Settings</button>
+      <span id="save-status"></span>
+    </div>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

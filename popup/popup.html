@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=400">
+  <title>QA Agent</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <!-- HEADER -->
+  <header>
+    <h1>QA Agent</h1>
+    <button id="btn-options" title="Settings">&#9881;</button>
+  </header>
+
+  <!-- SAFETY BANNER (hidden by default) -->
+  <div id="safety-banner" class="banner hidden">
+    <strong>Safety Warning</strong>
+    <p id="safety-msg"></p>
+  </div>
+
+  <!-- STATUS -->
+  <div id="status" class="status"></div>
+
+  <!-- CONTROLS -->
+  <section class="controls">
+    <button id="btn-extract" class="primary">Extract Question</button>
+    <button id="btn-answer" class="primary" disabled>Answer with AI</button>
+  </section>
+
+  <!-- TOGGLES -->
+  <section class="toggles">
+    <label><input type="checkbox" id="tog-screenshot"> Include screenshot (this domain)</label>
+    <label><input type="checkbox" id="tog-autoclick"> Auto-click answer</label>
+    <label><input type="checkbox" id="tog-autosubmit"> Auto-submit</label>
+  </section>
+
+  <!-- RESULT CARD -->
+  <section id="result-card" class="card hidden">
+    <h2>AI Answer</h2>
+    <div class="field">
+      <span class="label">Question</span>
+      <p id="res-question"></p>
+    </div>
+    <div class="field">
+      <span class="label">Choices</span>
+      <ul id="res-choices"></ul>
+    </div>
+    <div class="field">
+      <span class="label">Selected</span>
+      <p id="res-selected" class="highlight"></p>
+    </div>
+    <div class="field">
+      <span class="label">Confidence</span>
+      <div class="confidence-bar"><div id="conf-fill"></div></div>
+      <span id="res-confidence"></span>
+    </div>
+    <div class="field">
+      <span class="label">Rationale</span>
+      <p id="res-rationale"></p>
+    </div>
+    <div id="res-followup-wrap" class="field hidden">
+      <span class="label">Needs more context</span>
+      <p id="res-followup"></p>
+    </div>
+    <button id="btn-retry" class="secondary">Try Again</button>
+  </section>
+
+  <!-- DEBUG -->
+  <details id="debug-section">
+    <summary>Debug</summary>
+    <pre id="debug-payload"></pre>
+    <pre id="debug-logs"></pre>
+    <button id="btn-copy-debug" class="secondary">Copy Debug Bundle</button>
+  </details>
+
+  <script src="popup.js"></script>
+</body>
+</html>
